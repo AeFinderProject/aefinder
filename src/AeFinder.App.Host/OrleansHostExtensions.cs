@@ -1,6 +1,8 @@
+using AeFinder.App.Extensions;
 using System;
 using System.Collections.Generic;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Orleans;
 using Orleans.Configuration;
@@ -44,6 +46,7 @@ public static class OrleansHostExtensions
                 .WithOptions(options =>
                 {
                     options.BrokerList = configuration.GetSection("Kafka:Brokers").Get<List<string>>();
+                    KafkaSecurityConfiguration.Configure(options, configuration);
                     options.ConsumerGroupId = "AeFinder";
                     options.ConsumeMode = ConsumeMode.LastCommittedMessage;
                     
@@ -54,7 +57,7 @@ public static class OrleansHostExtensions
                     {
                         options.AddTopic(n, new TopicCreationConfig
                         {
-                            AutoCreate = true,
+                            AutoCreate = false,
                             Partitions = partitions,
                             ReplicationFactor = replicationFactor
                         });
@@ -63,6 +66,9 @@ public static class OrleansHostExtensions
                     options.MessageMaxBytes = configuration.GetSection("Kafka:MessageMaxBytes").Get<int>();
                 })
                 .AddJson();
+            clientBuilder.ConfigureServices(services =>
+                services.ConfigureFormatterResolver<KafkaStreamOptions, KafkaSecurityOptionsFormatterResolver>());
         });
     }
+
 }

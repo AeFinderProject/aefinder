@@ -132,6 +132,7 @@ public static class OrleansHostExtensions
                 .WithOptions(options =>
                 {
                     options.BrokerList = configuration.GetSection("Kafka:Brokers").Get<List<string>>();
+                    KafkaSecurityConfiguration.Configure(options, configuration);
                     options.ConsumerGroupId = "AeFinder";
                     options.ConsumeMode = ConsumeMode.LastCommittedMessage;
 
@@ -142,7 +143,7 @@ public static class OrleansHostExtensions
                     {
                         options.AddTopic(n, new TopicCreationConfig
                         {
-                            AutoCreate = true,
+                            AutoCreate = false,
                             Partitions = partitions,
                             ReplicationFactor = replicationFactor
                         });
@@ -152,6 +153,9 @@ public static class OrleansHostExtensions
                 .AddJson()
                 .AddLoggingTracker()
                 .Build();
+            siloBuilder.ConfigureServices(services =>
+                services.ConfigureFormatterResolver<KafkaStreamOptions, KafkaSecurityOptionsFormatterResolver>());
         });
     }
+
 }
