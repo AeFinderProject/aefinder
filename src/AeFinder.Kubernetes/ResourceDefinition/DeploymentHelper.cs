@@ -75,7 +75,7 @@ public class DeploymentHelper
                         Affinity = CreateNodeAffinity(),
                         Containers = CreateContainers(imageName, containerName, containerPort,
                             requestCpu, requestMemory, readinessProbeHealthPath, limitCpu, limitMemory),
-                        Volumes = CreatePodTemplateVolumes(configMapName, sideCarConfigMapName)
+                        Volumes = CreatePodTemplateVolumes(appId, configMapName, sideCarConfigMapName)
                     }
                 }
             }
@@ -145,7 +145,7 @@ public class DeploymentHelper
         };
     }
     
-    private static List<V1Container> CreateContainers(string imageName, string containerName, int containerPort, 
+    private static List<V1Container> CreateContainers(string imageName, string containerName, int containerPort,
         string requestCpu, string requestMemory, string readinessProbeHealthPath, string limitCpu,
         string limitMemory)
     {
@@ -256,6 +256,13 @@ public class DeploymentHelper
             {
                 Name = "log-volume",
                 MountPath = KubernetesConstants.AppLogFileMountPath
+            },
+            new V1VolumeMount
+            {
+                Name = "app-secrets-volume",
+                MountPath = KubernetesConstants.AppSecretsFileMountPath,
+                SubPath = KubernetesConstants.AppSecretsFileName,
+                ReadOnlyProperty = true
             }
         };
     }
@@ -278,7 +285,7 @@ public class DeploymentHelper
         };
     }
 
-    private static List<V1Volume> CreatePodTemplateVolumes(string configMapName, string sideCarConfigMapName)
+    private static List<V1Volume> CreatePodTemplateVolumes(string appId, string configMapName, string sideCarConfigMapName)
     {
         return new List<V1Volume>
         {
@@ -322,6 +329,23 @@ public class DeploymentHelper
                 // {
                 //     ClaimName = logPVCName
                 // }
+            },
+            new V1Volume
+            {
+                Name = "app-secrets-volume",
+                Secret = new V1SecretVolumeSource
+                {
+                    SecretName = "aeindexer-" + appId.Replace("_", "-").ToLowerInvariant() + "-es",
+                    Optional = false,
+                    Items = new List<V1KeyToPath>
+                    {
+                        new V1KeyToPath
+                        {
+                            Key = KubernetesConstants.AppSecretsFileName,
+                            Path = KubernetesConstants.AppSecretsFileName
+                        }
+                    }
+                }
             }
         };
     }

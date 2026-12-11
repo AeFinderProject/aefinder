@@ -17,6 +17,8 @@ public class KubernetesConstants
      public const string AppPodChainIdLabelKey = "app-pod-chainid";
      public const string AppSettingFileName = "appsettings.json";
      public const string AppSettingFileMountPath = "/app/appsettings.json";
+     public const string AppSecretsFileName = "appsettings.secrets.json";
+     public const string AppSecretsFileMountPath = "/app/appsettings.secrets.json";
      public const string AppLogFileMountPath = "/app/Logs";
      
      //FileBeat

@@ -59,6 +59,7 @@ public class Program
     private static IHostBuilder CreateHostBuilder(string[] args)
     {
         return Microsoft.Extensions.Hosting.Host.CreateDefaultBuilder(args)
+            .ConfigureAppConfiguration((_, configuration) => configuration.AddAppSecretsFile())
             .UseOrleansClient()
             .UseAutofac()
             .ConfigureWebHostDefaults(webBuilder => { webBuilder.UseStartup<Startup>(); })
