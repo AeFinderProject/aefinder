@@ -52,7 +52,8 @@ public class DeploymentHelper
     public static V1Deployment CreateAppDeploymentWithFileBeatSideCarDefinition(string appId, string version,
         string clientType, string chainId, string imageName, string deploymentName, string deploymentLabelName,
         int replicasCount, string containerName, int containerPort, string configMapName, string sideCarConfigMapName, 
-        string requestCpu, string requestMemory, string limitCpu, string limitMemory, string maxSurge, string maxUnavailable, string readinessProbeHealthPath = null)
+        string requestCpu, string requestMemory, string limitCpu, string limitMemory, string maxSurge, string maxUnavailable, string readinessProbeHealthPath = null,
+        string rabbitMqSecretName = null)
     {
         var labels = CreateLabels(deploymentLabelName, appId, version, clientType, chainId);
         var deployment = new V1Deployment
@@ -80,6 +81,30 @@ public class DeploymentHelper
                 }
             }
         };
+
+        if (clientType == KubernetesConstants.AppClientTypeFull && !string.IsNullOrWhiteSpace(rabbitMqSecretName))
+        {
+            deployment.Spec.Template.Spec.Volumes.Add(new V1Volume
+            {
+                Name = "rabbitmq-secret-volume",
+                Secret = new V1SecretVolumeSource
+                {
+                    SecretName = rabbitMqSecretName,
+                    Optional = false,
+                    Items = new List<V1KeyToPath>
+                    {
+                        new V1KeyToPath { Key = "appsettings.secrets.json", Path = "appsettings.secrets.json" }
+                    }
+                }
+            });
+            deployment.Spec.Template.Spec.Containers[0].VolumeMounts.Add(new V1VolumeMount
+            {
+                Name = "rabbitmq-secret-volume",
+                MountPath = "/app/rabbitmq/appsettings.secrets.json",
+                SubPath = "appsettings.secrets.json",
+                ReadOnlyProperty = true
+            });
+        }
 
         return deployment;
     }

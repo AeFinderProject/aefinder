@@ -54,6 +54,33 @@ public class AppHostConfigurationTests
         Assert.DoesNotContain("synthetic-private-value", exception.ToString());
     }
 
+    [Fact]
+    public void Separate_RabbitMq_file_preserves_ES_file_and_base_configuration()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "aefinder-combined-secrets-" + Guid.NewGuid());
+        Directory.CreateDirectory(Path.Combine(directory, "rabbitmq"));
+        try
+        {
+            File.WriteAllText(Path.Combine(directory, "appsettings.secrets.json"),
+                """{"Elasticsearch":{"Username":"es-test","Password":"es-test-password"}}""");
+            File.WriteAllText(Path.Combine(directory, "rabbitmq", "appsettings.secrets.json"),
+                """{"RabbitMQ":{"Connections":{"Default":{"UserName":"broker-test","Password":"broker-test-password"}}}}""");
+            var configuration = new ConfigurationBuilder().SetBasePath(directory)
+                .AddInMemoryCollection(new Dictionary<string, string>
+                {
+                    ["RabbitMQ:Connections:Default:HostName"] = "broker.example",
+                    ["RabbitMQ:Connections:Default:Password"] = "old-value"
+                }).AddAppSecretsFile().Build();
+            using var disposable = (IDisposable)configuration;
+            Assert.Equal("es-test", configuration["Elasticsearch:Username"]);
+            Assert.Equal("es-test-password", configuration["Elasticsearch:Password"]);
+            Assert.Equal("broker-test", configuration["RabbitMQ:Connections:Default:UserName"]);
+            Assert.Equal("broker-test-password", configuration["RabbitMQ:Connections:Default:Password"]);
+            Assert.Equal("broker.example", configuration["RabbitMQ:Connections:Default:HostName"]);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
+    }
+
     private static void WithHost(object secret, Action<IHost> check)
     {
         var directory = Path.Combine(Path.GetTempPath(), "aefinder-secret-host-" + Guid.NewGuid());

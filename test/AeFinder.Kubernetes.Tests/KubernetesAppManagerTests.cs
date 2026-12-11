@@ -32,6 +32,7 @@ public class KubernetesAppManagerTests : KubernetesTestScope
     private readonly List<V1Deployment> _replaced = new();
     private readonly List<V1ConfigMap> _replacedMaps = new();
     private readonly KubernetesAppManager _manager;
+    private readonly KubernetesOptions _options = new() { HostName = "https://apps.example" };
 
     public KubernetesAppManagerTests()
     {
@@ -82,9 +83,132 @@ public class KubernetesAppManagerTests : KubernetesTestScope
             MaxEntityCallCount = 11, MaxEntitySize = 12, MaxLogCallCount = 13, MaxLogSize = 14, MaxContractCallCount = 15
         });
         var options = new Mock<IOptionsSnapshot<KubernetesOptions>>();
-        options.SetupGet(o => o.Value).Returns(new KubernetesOptions { HostName = "https://apps.example" });
+        options.SetupGet(o => o.Value).Returns(_options);
         _manager = new KubernetesAppManager(NullLogger<KubernetesAppManager>.Instance, _adapter.Object,
             limits.Object, new Mock<IDistributedEventBus>().Object, options.Object);
+    }
+
+    private void ConfigureRabbitMq(string name)
+    {
+        _options.AppHostRabbitMqSecretName = name;
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RabbitMq_file_is_mandatory_readonly_and_only_mounted_in_Full(bool multiple)
+    {
+        ConfigureRabbitMq("apphost-broker-test");
+        foreach (var version in new[] { "v1", "v2" })
+            await _manager.CreateNewAppAsync(AppId, version, "app:test", Chains(multiple));
+        foreach (var deployment in _deployments)
+        {
+            var esOnly = k8s.KubernetesJson.Deserialize<V1Deployment>(k8s.KubernetesJson.Serialize(deployment));
+            esOnly.Spec.Template.Spec.Volumes = esOnly.Spec.Template.Spec.Volumes
+                .Where(v => v.Name != "rabbitmq-secret-volume").ToList();
+            DeploymentCredentialTests.AssertCredentials(esOnly, "aeindexer-billing-indexer-es");
+            var pod = deployment.Spec.Template.Spec;
+            bool full = deployment.Spec.Template.Metadata.Labels[KubernetesConstants.AppPodTypeLabelKey] == "Full";
+            Assert.DoesNotContain(pod.Containers.SelectMany(c => c.Env ?? new List<V1EnvVar>()),
+                e => e.Name.StartsWith("RabbitMQ__"));
+            var volume = pod.Volumes.SingleOrDefault(v => v.Name == "rabbitmq-secret-volume");
+            if (!full)
+            {
+                Assert.Null(volume);
+                continue;
+            }
+            Assert.NotNull(volume);
+            Assert.Equal("apphost-broker-test", volume.Secret.SecretName);
+            Assert.False(volume.Secret.Optional);
+            var item = Assert.Single(volume.Secret.Items);
+            Assert.Equal("appsettings.secrets.json", item.Key);
+            Assert.Equal("appsettings.secrets.json", item.Path);
+            var mount = Assert.Single(pod.Containers[0].VolumeMounts.Where(m => m.Name == volume.Name));
+            Assert.Equal("/app/rabbitmq/appsettings.secrets.json", mount.MountPath);
+            Assert.Equal("appsettings.secrets.json", mount.SubPath);
+            Assert.True(mount.ReadOnlyProperty);
+            Assert.DoesNotContain(pod.Containers[1].VolumeMounts, m => m.Name == volume.Name);
+            using var json = JsonDocument.Parse(k8s.KubernetesJson.Serialize(deployment));
+            var wireVolume = json.RootElement.GetProperty("spec").GetProperty("template").GetProperty("spec")
+                .GetProperty("volumes").EnumerateArray().Single(v => v.GetProperty("name").GetString() == volume.Name);
+            Assert.False(wireVolume.GetProperty("secret").GetProperty("optional").GetBoolean());
+        }
+        Assert.DoesNotContain(_configMaps, map => map.Data.Values.Any(v => v.Contains("apphost-broker-test")));
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData(" ")]
+    public async Task RabbitMq_unconfigured_name_preserves_legacy_generation(string name)
+    {
+        ConfigureRabbitMq(name);
+        await _manager.CreateNewAppAsync(AppId, Version, "app:test", Chains(false));
+        Assert.All(_deployments, d =>
+        {
+            DeploymentCredentialTests.AssertCredentials(d, "aeindexer-billing-indexer-es");
+            Assert.DoesNotContain(d.Spec.Template.Spec.Volumes, v => v.Name == "rabbitmq-secret-volume");
+        });
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RabbitMq_updates_preserve_mounts_and_destroy_redeploy_changes_reference(bool updateConfig)
+    {
+        ConfigureRabbitMq("original-broker");
+        await _manager.CreateNewAppAsync(AppId, Version, "old:image", Chains(true));
+        ConfigureRabbitMq("changed-broker");
+        await _manager.RestartAppAsync(AppId, Version, Chains(true));
+        await _manager.UpdateAppDockerImageAsync(AppId, Version, "new:image", Chains(true), updateConfig);
+        await _manager.CreateNewAppAsync(AppId, Version, "new:image", Chains(true));
+        Assert.Equal(3, _deployments.Count);
+        Assert.All(_deployments.Where(d => d.Spec.Template.Metadata.Labels[KubernetesConstants.AppPodTypeLabelKey] == "Full"),
+            d => Assert.Equal("original-broker", Assert.Single(d.Spec.Template.Spec.Volumes.Where(v => v.Name == "rabbitmq-secret-volume")).Secret.SecretName));
+        _adapter.Setup(a => a.DeleteDeploymentAsync(It.IsAny<string>(), It.IsAny<string>(), default))
+            .ReturnsAsync((string name, string ns, CancellationToken _) =>
+            {
+                _deployments.RemoveAll(d => d.Metadata.Name == name);
+                return new V1Status();
+            });
+        _adapter.Setup(a => a.DeleteConfigMapAsync(It.IsAny<string>(), It.IsAny<string>(), default))
+            .ReturnsAsync((string name, string ns, CancellationToken _) =>
+            {
+                _configMaps.RemoveAll(m => m.Metadata.Name == name);
+                return new V1Status();
+            });
+        await _manager.DestroyAppAsync(AppId, Version, Chains(true));
+        Assert.Empty(_deployments);
+        await _manager.CreateNewAppAsync(AppId, Version, "new:image", Chains(true));
+        Assert.All(_deployments.Where(d => d.Spec.Template.Metadata.Labels[KubernetesConstants.AppPodTypeLabelKey] == "Full"),
+            d => Assert.Equal("changed-broker", Assert.Single(d.Spec.Template.Spec.Volumes.Where(v => v.Name == "rabbitmq-secret-volume")).Secret.SecretName));
+    }
+
+    [Fact]
+    public void RabbitMq_json_file_overrides_credentials_without_replacing_other_settings()
+    {
+        var directory = Path.Combine(Path.GetTempPath(), "aefinder-secret-test-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(directory);
+        try
+        {
+            File.WriteAllText(Path.Combine(directory, "appsettings.secrets.json"),
+                """{"RabbitMQ":{"Connections":{"Default":{"UserName":"test-user","Password":"test-only"}}}}""");
+            var configuration = new ConfigurationBuilder()
+                .SetBasePath(directory)
+                .AddInMemoryCollection(new Dictionary<string, string>
+                {
+                    ["RabbitMQ:Connections:Default:HostName"] = "broker.example",
+                    ["RabbitMQ:Connections:Default:Password"] = "old-test-value",
+                    ["AppInfo:AppId"] = AppId
+                })
+                .AddJsonFile("appsettings.secrets.json", optional: true, reloadOnChange: false).Build();
+            using var disposable = (IDisposable)configuration;
+            Assert.Equal("test-only", configuration["RabbitMQ:Connections:Default:Password"]);
+            Assert.Equal("test-user", configuration["RabbitMQ:Connections:Default:UserName"]);
+            Assert.Equal("broker.example", configuration["RabbitMQ:Connections:Default:HostName"]);
+            Assert.Equal(AppId, configuration["AppInfo:AppId"]);
+        }
+        finally { Directory.Delete(directory, recursive: true); }
     }
 
     private static List<string> Chains(bool multiple) => multiple ? new() { "AELF", "tDVV" } : new();

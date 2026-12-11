@@ -155,7 +155,8 @@ public partial class KubernetesAppManager: IAppDeployManager, ISingletonDependen
             var deployment = DeploymentHelper.CreateAppDeploymentWithFileBeatSideCarDefinition(appId, version,
                 KubernetesConstants.AppClientTypeFull, chainId, imageName, deploymentName, deploymentLabelName,
                 replicasCount, containerName, targetPort, configMapName, sideCarConfigName, requestCpuCore, requestMemory,
-                limitCpuCore, limitMemory, maxSurge, maxUnavailable);
+                limitCpuCore, limitMemory, maxSurge, maxUnavailable,
+                rabbitMqSecretName: _kubernetesOptions.AppHostRabbitMqSecretName);
             // Create Deployment
             await _kubernetesClientAdapter.CreateDeploymentAsync(deployment, KubernetesConstants.AppNameSpace);
             _logger.LogInformation(

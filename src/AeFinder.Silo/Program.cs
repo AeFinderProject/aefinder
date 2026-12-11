@@ -55,6 +55,8 @@ public class Program
         Host.CreateDefaultBuilder(args)
             .InitAppConfiguration(true)
             .UseApolloForHostBuilder()
+            .ConfigureAppConfiguration(builder =>
+                builder.AddJsonFile("appsettings.secrets.json", optional: true, reloadOnChange: false))
             .ConfigureServices((hostcontext, services) => { services.AddApplication<AeFinderOrleansSiloModule>(); })
             .UseOrleans()
             .UseAutofac()
