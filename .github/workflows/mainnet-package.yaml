@@ -1,13 +1,25 @@
-name: build and package
+name: Mainnet image validation
 on:
   push:
-    tags:
-      - "v*.*.*"
+    branches:
+      - release/2.26.2
+permissions:
+  contents: read
+
+concurrency:
+  group: mainnet-image-validation-${{ github.ref }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash
+
 env:
   DOTNET_INSTALL_DIR: "./.dotnet"
 jobs:
   publish:
-    runs-on: aefinder-runner
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
     strategy:
       matrix:
         servicename: [
@@ -20,25 +32,32 @@ jobs:
           AeFinder.Silo
         ] # This should be the app that needs to be deploy.
     steps:
-      - uses: actions/checkout@v4
-      - name: Get the version from git tags
-        run: |
-          TAG=$(git describe --tags --abbrev=0)
-          VERSION=${TAG#v}
-          echo "VERSION=$VERSION" >> $GITHUB_ENV
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          dotnet-version: '8.0' # which dotnet version is required?
+          persist-credentials: false
+      - name: Set branch validation version
+        run: |
+          test "$GITHUB_REF" = refs/heads/release/2.26.2
+          echo 'VERSION=2.26.2' >> "$GITHUB_ENV"
+      - uses: actions/setup-dotnet@67a3573c9a986a3f9c594539f4ab511d57bb3ce9 # v4
+        with:
+          dotnet-version: '8.0.x'
       - run: dotnet publish src/${{ matrix.servicename }}/${{ matrix.servicename }}.csproj -c Release -o out/${{ matrix.servicename }} -p:Version=${{ env.VERSION }}
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.servicename }}
           path: out/${{ matrix.servicename }}
-          retention-days: 1
+          retention-days: 5
+          if-no-files-found: error
   build-and-push-image:
     needs: publish
-    runs-on: aefinder-runner
+    environment: mainnet-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      DOCKER_BUILD_SUMMARY: "false"
+      DOCKER_BUILD_RECORD_UPLOAD: "false"
     strategy:
       matrix:
         servicename: [
@@ -52,27 +71,48 @@ jobs:
         ] # This should be the list of app that needs to be deploy.
     permissions:
       contents: read
+      id-token: write
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Download a single artifact
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: ${{ matrix.servicename }}
           path: out/${{ matrix.servicename }}
-      - name: Create image tag
+      - name: Create image metadata
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5
         with:
-          images: ${{ secrets.REPOSITORY_REGION }}-docker.pkg.dev/${{ secrets.PROJECT_ID }}/${{ secrets.REPOSITORY }}/${{ matrix.servicename }}
+          images: ${{ secrets.REGISTRY_HOST }}/${{ secrets.GCP_PROJECT_ID }}/${{ secrets.REPOSITORY }}/${{ matrix.servicename }}
           tags: |
-            type=ref,event=tag
-      - # Setting up Docker Buildx with docker-container driver is required
-        # at the moment to be able to use a subdirectory with Git context
-        name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+            type=raw,value=validation-2.26.2-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
+          flavor: |
+            latest=false
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+      - name: Authenticate to Google Cloud
+        id: gcp-auth
+        uses: google-github-actions/auth@7c6bc770dae815cd3e89ee6cdf493a5fab2cc093 # v3
+        with:
+          project_id: ${{ secrets.GCP_PROJECT_ID }}
+          workload_identity_provider: ${{ secrets.GCP_WIF_PROVIDER }}
+          service_account: ${{ secrets.GCP_PUBLISH_SERVICE_ACCOUNT }}
+          token_format: access_token
+          access_token_lifetime: 1800s
+          create_credentials_file: false
+          export_environment_variables: false
+      - name: Login to Artifact Registry
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
+        with:
+          registry: ${{ secrets.REGISTRY_HOST }}
+          username: oauth2accesstoken
+          password: ${{ steps.gcp-auth.outputs.access_token }}
       - name: Build and push
-        uses: docker/build-push-action@v5
+        id: build
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6
         with:
           context: .
           push: true
@@ -81,5 +121,22 @@ jobs:
           platforms: linux/amd64
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=mainnet-${{ matrix.servicename }}
+          cache-to: type=gha,mode=max,scope=mainnet-${{ matrix.servicename }}
+      - name: Verify Registry digest
+        env:
+          IMAGE_REF: ${{ steps.meta.outputs.tags }}
+          PUSHED_DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          [[ "$PUSHED_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo 'Validation check failed' >&2; exit 1; }
+          verified=false
+          for attempt in 1 2 3 4 5; do
+            if digest=$(docker buildx imagetools inspect "$IMAGE_REF" --format '{{.Manifest.Digest}}'); then
+              [[ "$digest" == "$PUSHED_DIGEST" ]] || { echo 'Registry digest mismatch' >&2; exit 1; }
+              verified=true
+              break
+            fi
+            if [[ "$attempt" -lt 5 ]]; then sleep 3; fi
+          done
+          [[ "$verified" == true ]] || { echo 'Registry read-back failed' >&2; exit 1; }
+          echo 'Registry digest verification: passed'

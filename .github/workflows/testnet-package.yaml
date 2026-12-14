@@ -2,7 +2,8 @@ name: Build and Deploy
 
 on:
   push:
-    branches: ['release/*'] # if you want to trigger the Github Action on another branch add or change this
+    # This branch uses mainnet-package.yaml for the new registry validation.
+    branches: ['release/*', '!release/2.26.2']
 env:
   DOTNET_INSTALL_DIR: "./.dotnet"
 
